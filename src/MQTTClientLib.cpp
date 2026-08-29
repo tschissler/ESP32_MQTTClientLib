@@ -1,4 +1,5 @@
 #include "MQTTClientLib.h"
+#include <esp_system.h>
 
 MQTTClientLib::MQTTClientLib(const String& mqtt_broker, int mqtt_port, const String& clientId, WiFiClient& wifiClient, MQTTClientCallbackSimple callback) 
     : mqttClient(MQTTClient(MQTT_MAX_PACKET_SIZE)), clientId(clientId), mqtt_broker(mqtt_broker) {
@@ -30,6 +31,7 @@ void MQTTClientLib::connect(bool cleanSession) {
     }
 
     Serial.println("Connected to MQTT Broker");
+    connects++;
 
     // Restore every known subscription on the fresh connection
     resubscribeAll();
@@ -160,6 +162,74 @@ bool MQTTClientLib::unsubscribe(const String& topic) {
         Serial.println(mqttClient.lastError());
     }
     return unsubscribeSuccess;
+}
+
+// A topic level must not be empty and must not contain wildcards or separators
+String MQTTClientLib::sanitizeTopicLevel(const String& value) {
+    String result = value;
+    result.trim();
+    result.replace('/', '_');
+    result.replace('+', '_');
+    result.replace('#', '_');
+    if (result.isEmpty()) {
+        return "unknown";
+    }
+    return result;
+}
+
+String MQTTClientLib::jsonEscape(const String& value) {
+    String result = value;
+    result.replace("\\", "\\\\");
+    result.replace("\"", "\\\"");
+    return result;
+}
+
+String MQTTClientLib::resetReasonName() {
+    switch (esp_reset_reason()) {
+        case ESP_RST_POWERON:  return "poweron";
+        case ESP_RST_EXT:      return "external";
+        case ESP_RST_SW:       return "software";
+        case ESP_RST_PANIC:    return "panic";
+        case ESP_RST_INT_WDT:  return "interrupt_watchdog";
+        case ESP_RST_TASK_WDT: return "task_watchdog";
+        case ESP_RST_WDT:      return "other_watchdog";
+        case ESP_RST_BROWNOUT: return "brownout";
+        default:               return "unknown";
+    }
+}
+
+bool MQTTClientLib::publishStatus(const String& location, const String& deviceType, const String& deviceName,
+                                  const String& firmwareVersion, const String& timestamp,
+                                  const String& extraJsonFields) {
+    String safeLocation = sanitizeTopicLevel(location);
+    String safeType = sanitizeTopicLevel(deviceType);
+    String safeName = sanitizeTopicLevel(deviceName);
+
+    String topic = "status/" + safeLocation + "/" + safeType + "/" + safeName;
+
+    // Built by hand instead of via ArduinoJson to keep this library free of that
+    // dependency - flash is tight on several of the firmwares using it.
+    String payload = "{";
+    payload += "\"location\":\"" + jsonEscape(safeLocation) + "\",";
+    payload += "\"deviceType\":\"" + jsonEscape(safeType) + "\",";
+    payload += "\"deviceName\":\"" + jsonEscape(safeName) + "\",";
+    payload += "\"version\":\"" + jsonEscape(firmwareVersion) + "\",";
+    payload += "\"mac\":\"" + WiFi.macAddress() + "\",";
+    payload += "\"ip\":\"" + WiFi.localIP().toString() + "\",";
+    payload += "\"rssi\":" + String(WiFi.RSSI()) + ",";
+    payload += "\"uptimeSeconds\":" + String(millis() / 1000) + ",";
+    payload += "\"freeHeap\":" + String(ESP.getFreeHeap()) + ",";
+    payload += "\"resetReason\":\"" + resetReasonName() + "\",";
+    payload += "\"mqttConnects\":" + String(connects);
+    if (!timestamp.isEmpty()) {
+        payload += ",\"timestamp\":\"" + jsonEscape(timestamp) + "\"";
+    }
+    if (!extraJsonFields.isEmpty()) {
+        payload += "," + extraJsonFields;
+    }
+    payload += "}";
+
+    return publish(topic, payload, true, 0, false);
 }
 
 int MQTTClientLib::lastError() {
