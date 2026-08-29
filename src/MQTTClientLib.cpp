@@ -215,6 +215,9 @@ bool MQTTClientLib::publishStatus(const String& location, const String& deviceTy
     payload += "\"deviceName\":\"" + jsonEscape(safeName) + "\",";
     payload += "\"version\":\"" + jsonEscape(firmwareVersion) + "\",";
     payload += "\"mac\":\"" + WiFi.macAddress() + "\",";
+    // Tells an ESP32-C6 apart from an ESP32 without having to look at the device,
+    // which matters when a firmware is built for several boards
+    payload += "\"chipModel\":\"" + String(ESP.getChipModel()) + "\",";
     payload += "\"ip\":\"" + WiFi.localIP().toString() + "\",";
     payload += "\"rssi\":" + String(WiFi.RSSI()) + ",";
     payload += "\"uptimeSeconds\":" + String(millis() / 1000) + ",";
