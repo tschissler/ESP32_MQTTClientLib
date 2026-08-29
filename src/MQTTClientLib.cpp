@@ -30,10 +30,25 @@ void MQTTClientLib::connect(bool cleanSession) {
     }
 
     Serial.println("Connected to MQTT Broker");
+
+    // Restore every known subscription on the fresh connection
+    resubscribeAll();
+}
+
+bool MQTTClientLib::connected() {
+    return mqttClient.connected();
 }
 
 bool MQTTClientLib::loop() {
-    return mqttClient.loop();
+    bool connectionAlive = mqttClient.loop();
+
+    if (connectionAlive) {
+        // Pick up subscriptions the broker has not acknowledged yet, so a single lost
+        // SUBACK does not leave the device deaf until the next reconnect
+        retryPendingSubscriptions();
+    }
+
+    return connectionAlive;
 }
 
 bool MQTTClientLib::publish(const String& topic, const String& payload, bool retained, int qos, bool printLogMessages) {
@@ -45,9 +60,7 @@ bool MQTTClientLib::publish(const String& topic, const String& payload, bool ret
     return mqttSuccess;
 }
 
-bool MQTTClientLib::subscribe(const String& topic) {
-    if (topic.isEmpty()) return false; 
-
+bool MQTTClientLib::sendSubscribe(const String& topic) {
     bool subscribeSuccess = mqttClient.subscribe(topic.c_str());
     if (subscribeSuccess) {
         Serial.print("Subscribed to topic: ");
@@ -58,6 +71,61 @@ bool MQTTClientLib::subscribe(const String& topic) {
         Serial.print("Last Error: ");
         Serial.println(mqttClient.lastError());
     }
+    return subscribeSuccess;
+}
+
+void MQTTClientLib::rememberSubscription(const String& topic, bool acknowledged) {
+    for (auto& subscription : subscriptions) {
+        if (subscription.topic == topic) {
+            subscription.acknowledged = acknowledged;
+            return;
+        }
+    }
+    subscriptions.push_back({topic, acknowledged});
+}
+
+void MQTTClientLib::resubscribeAll() {
+    if (subscriptions.empty()) {
+        return;
+    }
+
+    Serial.println("Restoring " + String(subscriptions.size()) + " MQTT subscription(s)");
+    for (auto& subscription : subscriptions) {
+        subscription.acknowledged = sendSubscribe(subscription.topic);
+    }
+    nextSubscribeRetryMs = millis() + MQTT_SUBSCRIBE_RETRY_INTERVAL_MS;
+}
+
+void MQTTClientLib::retryPendingSubscriptions() {
+    bool pending = false;
+    for (const auto& subscription : subscriptions) {
+        if (!subscription.acknowledged) {
+            pending = true;
+            break;
+        }
+    }
+    if (!pending) {
+        return;
+    }
+
+    // millis() wraps after ~49 days, so compare the signed difference
+    if ((int32_t)(millis() - nextSubscribeRetryMs) < 0) {
+        return;
+    }
+    nextSubscribeRetryMs = millis() + MQTT_SUBSCRIBE_RETRY_INTERVAL_MS;
+
+    for (auto& subscription : subscriptions) {
+        if (!subscription.acknowledged) {
+            subscription.acknowledged = sendSubscribe(subscription.topic);
+        }
+    }
+}
+
+bool MQTTClientLib::subscribe(const String& topic) {
+    if (topic.isEmpty()) return false; 
+
+    bool subscribeSuccess = sendSubscribe(topic);
+    rememberSubscription(topic, subscribeSuccess);
     return subscribeSuccess;
 }
 
@@ -72,6 +140,14 @@ bool MQTTClientLib::subscribe(const std::vector<String>& topics) {
 
 bool MQTTClientLib::unsubscribe(const String& topic) {
     if (topic.isEmpty()) return false; 
+
+    // Drop it from the restore list first, so a reconnect cannot bring it back
+    for (auto it = subscriptions.begin(); it != subscriptions.end(); ++it) {
+        if (it->topic == topic) {
+            subscriptions.erase(it);
+            break;
+        }
+    }
 
     bool unsubscribeSuccess = mqttClient.unsubscribe(topic.c_str());
     if (unsubscribeSuccess) {
