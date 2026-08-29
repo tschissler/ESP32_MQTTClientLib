@@ -55,6 +55,14 @@ bool MQTTClientLib::loop() {
 
 bool MQTTClientLib::publish(const String& topic, const String& payload, bool retained, int qos, bool printLogMessages) {
     bool mqttSuccess = mqttClient.publish(topic.c_str(), payload.c_str(), retained, qos);
+
+    // Remember when actual data last went out. The heartbeat reports it, so a consumer can
+    // tell a device that is alive but no longer doing its job from a healthy one. Status
+    // and meta topics do not count - they describe the device, not its work.
+    if (mqttSuccess && !topic.startsWith("status/") && !topic.startsWith("meta/")) {
+        lastDataPublishMs = millis();
+        hasPublishedData = true;
+    }
     if (printLogMessages) {
         Serial.println(mqttSuccess?"Published new values to MQTT Broker on topic " + topic:"Publishing to MQTT Broker failed");
         Serial.println(" -> Connected:" + String(mqttClient.connected()) + " -> LastError:"  + String(mqttClient.lastError())  + " -> ReturnCode:" + String(mqttClient.returnCode()));
@@ -224,6 +232,9 @@ bool MQTTClientLib::publishStatus(const String& location, const String& deviceTy
     payload += "\"freeHeap\":" + String(ESP.getFreeHeap()) + ",";
     payload += "\"resetReason\":\"" + resetReasonName() + "\",";
     payload += "\"mqttConnects\":" + String(connects);
+    if (hasPublishedData) {
+        payload += ",\"lastDataSecondsAgo\":" + String((millis() - lastDataPublishMs) / 1000);
+    }
     if (!timestamp.isEmpty()) {
         payload += ",\"timestamp\":\"" + jsonEscape(timestamp) + "\"";
     }

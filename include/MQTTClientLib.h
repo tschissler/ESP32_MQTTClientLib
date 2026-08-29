@@ -62,6 +62,8 @@ private:
     std::vector<Subscription> subscriptions;
     uint32_t nextSubscribeRetryMs = 0;
     uint32_t connects = 0;
+    uint32_t lastDataPublishMs = 0;
+    bool hasPublishedData = false;
 };
 
 #endif // MQTTCLIENTLIB_H
