@@ -1,15 +1,56 @@
 #include "MQTTClientLib.h"
 #include <esp_system.h>
+#include <esp_idf_version.h>
+#include <esp_task_wdt.h>
 
 MQTTClientLib::MQTTClientLib(const String& mqtt_broker, int mqtt_port, const String& clientId, WiFiClient& wifiClient, MQTTClientCallbackSimple callback) 
     : mqttClient(MQTTClient(MQTT_MAX_PACKET_SIZE)), clientId(clientId), mqtt_broker(mqtt_broker) {
     mqttClient.begin(mqtt_broker.c_str(), mqtt_port, wifiClient);
     mqttClient.onMessage(callback);
     mqttClient.setOptions(60, false, 10000);
+    armWatchdog();
+}
+
+void MQTTClientLib::armWatchdog() {
+#if ESP_IDF_VERSION_MAJOR >= 5
+    esp_task_wdt_config_t config = {
+        .timeout_ms = MQTT_LIB_WATCHDOG_TIMEOUT_MS,
+        .idle_core_mask = 0,
+        .trigger_panic = true
+    };
+    esp_err_t err = esp_task_wdt_init(&config);
+    if (err == ESP_ERR_INVALID_STATE) {
+        // Already initialized (by the Arduino core or the firmware) - possibly with a
+        // timeout far shorter than the delays in a typical loop(), so set our own.
+        err = esp_task_wdt_reconfigure(&config);
+    }
+#else
+    esp_err_t err = esp_task_wdt_init(MQTT_LIB_WATCHDOG_TIMEOUT_MS / 1000, true);
+#endif
+    if (err == ESP_OK && esp_task_wdt_add(NULL) == ESP_OK) {
+        watchdogArmed = true;
+        Serial.println("MQTTClientLib: task watchdog armed (" + String(MQTT_LIB_WATCHDOG_TIMEOUT_MS / 1000) + "s)");
+    } else {
+        Serial.println("MQTTClientLib: could not arm task watchdog, error " + String(err));
+    }
+}
+
+void MQTTClientLib::feedWatchdog() {
+    if (watchdogArmed) {
+        esp_task_wdt_reset();
+    }
 }
 
 void MQTTClientLib::connect(bool cleanSession) {
+    uint32_t firstAttemptMs = millis();
     while (!mqttClient.connected()) {
+        feedWatchdog();
+        if ((int32_t)(millis() - firstAttemptMs) > (int32_t)MQTT_CONNECT_RESTART_AFTER_MS) {
+            Serial.println("MQTT broker unreachable for " + String(MQTT_CONNECT_RESTART_AFTER_MS / 60000) +
+                           " minutes - restarting the device to recover");
+            Serial.flush();
+            ESP.restart();
+        }
         Serial.println("=== MQTT Connection Attempt ===");
         Serial.print("Clean Session: ");
         Serial.println(cleanSession ? "true" : "false");
@@ -42,6 +83,7 @@ bool MQTTClientLib::connected() {
 }
 
 bool MQTTClientLib::loop() {
+    feedWatchdog();
     bool connectionAlive = mqttClient.loop();
 
     if (connectionAlive) {
